@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { requireRole, toErrorResponse } from '@/lib/auth/account';
 import { decrypt } from '@/lib/whatsapp/encryption';
+import { supabaseAdmin } from '@/lib/flows/admin-client';
 
 const TOOLS = [
   {
@@ -87,8 +88,32 @@ const TOOLS = [
 
 export async function POST(request: Request) {
   try {
-    // Strictly Admin / Owner only
-    const { supabase, accountId, userId } = await requireRole('admin');
+    // Allow either logged-in Admin/Owner OR ChatGPT Custom GPT with CRON_SECRET Bearer token
+    const authHeader = request.headers.get('authorization');
+    const cronSecret = process.env.CRON_SECRET;
+    let supabase: any;
+    let accountId: string;
+    let userId: string;
+
+    if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
+      supabase = supabaseAdmin();
+      const { data: ownerProf } = await supabase
+        .from('profiles')
+        .select('account_id, user_id')
+        .eq('role', 'owner')
+        .limit(1)
+        .maybeSingle();
+      if (!ownerProf?.account_id) {
+        return NextResponse.json({ error: 'Workspace owner not found' }, { status: 404 });
+      }
+      accountId = ownerProf.account_id;
+      userId = ownerProf.user_id;
+    } else {
+      const ctx = await requireRole('admin');
+      supabase = ctx.supabase;
+      accountId = ctx.accountId;
+      userId = ctx.userId;
+    }
     const body = await request.json().catch(() => null);
     const prompt = typeof body?.prompt === 'string' ? body.prompt.trim() : '';
 
